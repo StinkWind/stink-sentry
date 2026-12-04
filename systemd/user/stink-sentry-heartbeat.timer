@@ -1,0 +1,8 @@
+[Unit]
+Description=STINK.SENTRY heartbeat every minute
+[Timer]
+OnStartupSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

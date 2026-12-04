@@ -1,0 +1,8 @@
+[Unit]
+Description=STINK.SENTRY independent collector heartbeat check
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/stink-sentry/detection.py heartbeat
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=15

@@ -1,0 +1,17 @@
+[Unit]
+Description=STINK.SENTRY outbound network reputation enforcement
+Wants=stink-sentry-fetch.service
+After=stink-sentry-fetch.service firewalld.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/stink-sentry/defense.py update
+StateDirectory=stink-sentry-defense
+StateDirectoryMode=0755
+UMask=0022
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+TimeoutStartSec=100

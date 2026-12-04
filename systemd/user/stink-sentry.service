@@ -1,0 +1,16 @@
+[Unit]
+Description=STINK.SENTRY local security observation
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/stink-sentry/sentry.py watch
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=96M
+Nice=10
+
+[Install]
+WantedBy=default.target

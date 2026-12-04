@@ -1,0 +1,18 @@
+[Unit]
+Description=STINK.SENTRY independent feed verification download
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/stink-sentry/defense.py witness
+DynamicUser=yes
+CacheDirectory=stink-sentry-witness
+CacheDirectoryMode=0755
+UMask=0022
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+TimeoutStartSec=70

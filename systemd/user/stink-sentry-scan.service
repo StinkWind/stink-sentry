@@ -1,0 +1,12 @@
+[Unit]
+Description=STINK.SENTRY scan
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/stink-sentry/detection.py scan
+UMask=0077
+NoNewPrivileges=yes
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=330
+MemoryMax=1800M
+CPUQuota=70%

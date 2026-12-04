@@ -1,0 +1,8 @@
+-w /etc/audit/rules.d -p wa -k sentry_audit
+-w /etc/cron.d -p wa -k sentry_persistence
+-w /etc/group -p wa -k sentry_accounts
+-w /etc/passwd -p wa -k sentry_accounts
+-w /etc/sudoers.d -p wa -k sentry_privilege
+-w /etc/sudoers -p wa -k sentry_privilege
+-w /etc/systemd/system -p wa -k sentry_persistence
+-w @USER_HOME@/.config/systemd/user -p wa -k sentry_persistence

@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.log
+*.json
+*.sha256
+.env*
+backup*/
+.*-stage/
+*.pre-*

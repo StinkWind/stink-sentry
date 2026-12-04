@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh SENTRY network enforcement
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=4h
+AccuracySec=30s
+[Install]
+WantedBy=timers.target

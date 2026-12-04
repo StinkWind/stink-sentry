@@ -1,0 +1,13 @@
+[Unit]
+Description=STINK.SENTRY privileged audit policy verification
+After=auditd.service audit-rules.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/stink-sentry/audit-health.sh
+RuntimeDirectory=stink-sentry-audit
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=CAP_AUDIT_CONTROL
+TimeoutStartSec=15
