@@ -17,9 +17,13 @@ import fcntl
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "stink-sentry"
 PERIOD = 10
+VERSION = "3.1.1"
+RELEASE_DATE = "2026-12-05"
 # Side-profile ASCII adaptation of the user-provided atonalosprey reference.
-SKULL = ["   [ S E N T R Y ]", "   |  +  +  +  |", "   [  WATCHING  ]"]
-SKULL_COMPACT = ["[ SENTRY ]", "[ +  +  + ]"]
+SKULL = ['            ,c7:"\'', '         d@@oo:.', '       d@@@@@@oo:..', '      d@@@@@@@oo;::', '    ,@@@@@@@@@oo::.', "    d@@@@@@@@@oo::'", '  \'\'"4@@@@@@@@oo::', ' d"   \'Y@@@@ooo";:', ',\'     8@7"@o:\'\':', '@c.   .d\'.  \'"4,\'', '\'@@@@7"\'       |2', " '4@7  (  .   ||J2", "  >@< /'(,@.   4/", "  d@@'..cd7,bc=7'|2", '  @@7/d@47)@@@b', ' \'7(\'bd"\' \'']
+SKULL_COMPACT = ['          ,c7:"', '       d@@oo:.', '     d@@@@@@oo::', '    d@@@@@@@@oo::', '  \'\'"4@@@@@@oo::', ' d"  \'Y@@@@oo";:', ',\'    8@7"@o:\'', "@c.  .d'  '4,'", '\'@@@7"       |2', " '4@7 ( .   |J2", "  >@< /'(,@. 4/", "  d@@'cd7,bc=7", '  @@7/d@47)@@b']
+
+BOOT_SKULL = ['           __', '       .gS$$$Sk.', '     ,d$$$$$$$$$k.', '   ,?^?$7°` `?$$$$$L.', '  ,?  $SL._ ,d$iI$$$$L', ' j$Su%$$$$$$$?:iI$$$$b', ':?°?^4$$$$"°?$$L:iI$$$I:', ":'    '/`?$'.  `?Li$$$I:", " `.      '       ?kiSSI?", '          _', '   :.     $k  _ `?Si7', "  .,_ ,_   i$S%7..:i?'", "  ?%uS%uo.d$$?' .?°`", '  S$$$$$$$$$$i', ' .?$$$?']
 
 def run(*args):
     try:
@@ -265,48 +269,55 @@ def screen(win, no_intro=False):
             try: win.addnstr(y,x,"".join(c if c.isprintable() else "?" for c in str(s)),w-x-1,a)
             except curses.error: pass
     if not no_intro:
-        import random
-        rng = random.Random()
-        win.timeout(65)
+        win.timeout(68)
+        host = re.sub(r"[^a-zA-Z0-9.-]", "?", os.uname().nodename).upper()
         steps = [
             "01 / PHOSPHOR IGNITION",
             "02 / LOCAL SENSOR BUS",
-            f"03 / HOST IDENT: {os.uname().nodename}",
+            f"03 / HOST IDENT: {host}",
             "04 / SECURITY TELEMETRY",
             "05 / SENTRY INTERFACE READY",
         ]
         for frame in range(54):
             win.erase()
             h,w=win.getmaxyx()
-            wide = h >= 29 and w >= 38
-            art = SKULL if wide else SKULL_COMPACT
-            if h < 22:
-                art = SKULL_COMPACT[:max(0,h-9)]
+            art = BOOT_SKULL if w >= 36 else SKULL_COMPACT
+            if h < 26:
+                art = art[:max(0,h-11)]
             width=max(map(len,art),default=0)
             panel=max(width,32)
             x=max(1,(w-panel)//2)
-            y=max(1,(h-len(art)-9)//2)
-            scan=min(len(art),frame//2)
+            skull_x=x+(panel-width)//2
+            y=max(1,(h-len(art)-11)//2)
+            total=sum(len(line) for line in art)
+            typed=min(total,frame*total//36)
             # Sparse, staggered phosphor raster, leaving the skull silhouette dark.
             if h >= 24 and w >= 55:
                 for gy in range(1,h-2,2):
                     for gx in range(2+(gy%4),w-2,4):
-                        if gy < y-1 or gy > y+len(art)+7 or gx < x-4 or gx > x+panel+4:
+                        if gy < y-1 or gy > y+len(art)+9 or gx < x-4 or gx > x+panel+4:
                             put(gy,gx,".",green|curses.A_DIM)
             put(y,x,"// SENTRY : OPTICAL ACQUISITION",amber if frame<12 else green)
+            remaining=typed
             for i,line in enumerate(art):
-                if i>scan: continue
-                if i==scan and scan<len(art):
-                    noise="".join(rng.choice("@o7:.*") if c!=" " else " " for c in line)
-                    put(y+2+i,x,noise,amber|curses.A_BOLD)
-                else:
-                    put(y+2+i,x,line,amber if frame<12 else green|curses.A_BOLD)
+                if remaining <= 0: break
+                visible=line[:remaining]
+                put(y+2+i,skull_x,visible,amber if frame<12 else green|curses.A_BOLD)
+                if remaining < len(line):
+                    put(y+2+i,skull_x+len(visible),"█",green|curses.A_BOLD)
+                    break
+                remaining-=len(line)
             base=y+len(art)+3
             put(base,x,"S T I N K . S E N T R Y",green|curses.A_BOLD)
-            put(base+1,x,steps[min(4,frame//10)],green)
-            filled=min(28,frame*28//53)
-            put(base+3,x,"["+("#"*filled)+("."*(28-filled))+"]",green)
-            put(base+4,x,f"ACQUIRE {frame*100//53:03d}%  /  PRESS ANY KEY TO SKIP",curses.A_DIM)
+            put(base+1,x,f"v{VERSION}  /  RELEASE {RELEASE_DATE}",green)
+            put(base+2,x,steps[min(4,frame//10)],green)
+            cells=min(30,max(1,w-x-2))
+            filled=frame*cells//53
+            put(base+4,x,"░"*cells,outline|curses.A_DIM)
+            put(base+4,x,"█"*filled,green|curses.A_BOLD)
+            if filled<cells:
+                put(base+4,x+filled,"▓",green|curses.A_BOLD)
+            put(base+5,x,f"ACQUIRE {frame*100//53:03d}%  /  PRESS ANY KEY TO SKIP",curses.A_DIM)
             win.refresh()
             if win.getch()!=-1: break
         win.timeout(1000)
@@ -434,6 +445,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("mode",choices=["watch","once","ui","test","reference"],default="ui",nargs="?")
     parser.add_argument("--no-intro",action="store_true")
+    parser.add_argument("--version",action="version",version=f"STINK.SENTRY {VERSION} ({RELEASE_DATE})")
     args=parser.parse_args()
     if args.mode=="test": selftest()
     elif args.mode=="reference": print(json.dumps({"epoch":time.time(),"files":files()}))
