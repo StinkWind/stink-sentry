@@ -3,6 +3,7 @@
 import argparse
 import curses
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -12,13 +13,14 @@ import subprocess
 import time
 from datetime import datetime
 import detection
+import alerts
 import fcntl
 
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "stink-sentry"
 PERIOD = 10
-VERSION = "3.1.1"
-RELEASE_DATE = "2026-12-05"
+VERSION = "3.2.0-rc2"
+RELEASE_DATE = "2026-12-13"
 # Side-profile ASCII adaptation of the user-provided atonalosprey reference.
 SKULL = ['            ,c7:"\'', '         d@@oo:.', '       d@@@@@@oo:..', '      d@@@@@@@oo;::', '    ,@@@@@@@@@oo::.', "    d@@@@@@@@@oo::'", '  \'\'"4@@@@@@@@oo::', ' d"   \'Y@@@@ooo";:', ',\'     8@7"@o:\'\':', '@c.   .d\'.  \'"4,\'', '\'@@@@7"\'       |2', " '4@7  (  .   ||J2", "  >@< /'(,@.   4/", "  d@@'..cd7,bc=7'|2", '  @@7/d@47)@@@b', ' \'7(\'bd"\' \'']
 SKULL_COMPACT = ['          ,c7:"', '       d@@oo:.', '     d@@@@@@oo::', '    d@@@@@@@@oo::', '  \'\'"4@@@@@@oo::', ' d"  \'Y@@@@oo";:', ',\'    8@7"@o:\'', "@c.  .d'  '4,'", '\'@@@7"       |2', " '4@7 ( .   |J2", "  >@< /'(,@. 4/", "  d@@'cd7,bc=7", '  @@7/d@47)@@b']
@@ -59,20 +61,42 @@ def audit_health():
     if not 0<=time.time()-data.get("epoch",0)<=180: return "unverified / stale"
     return data.get("state","unverified")
 
+_wallet_cache = None
+
+def file_key(s):
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
 def fingerprint(p, content=False):
+    global _wallet_cache
     try:
         s = p.lstat()
         out = [s.st_mode, s.st_uid, s.st_gid, s.st_size, s.st_mtime_ns]
         if stat.S_ISLNK(s.st_mode):
             out.append(os.readlink(p))
-        elif content and stat.S_ISREG(s.st_mode) and s.st_size <= 32*1024*1024:
+        elif content and stat.S_ISREG(s.st_mode) and s.st_size <= 256*1024*1024:
+            key = file_key(s)
+            if _wallet_cache and _wallet_cache[0] == key and time.monotonic()-_wallet_cache[1] < 300:
+                return out + [_wallet_cache[2]]
             fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as f:
-                if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    out.append(hashlib.file_digest(f, "sha256").hexdigest())
+                if file_key(os.fstat(fd)) != key:
+                    return out
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+                if file_key(os.fstat(fd)) == key == file_key(p.lstat()):
+                    _wallet_cache = key, time.monotonic(), digest
+                    out.append(digest)
         return out
     except OSError:
         return None
+
+def wallet_status(current, reference):
+    if current is None and reference is None:
+        return "not configured"
+    if not current or len(current)!=6 or not stat.S_ISREG(current[0]):
+        return "unavailable"
+    if not reference or len(reference)!=6 or not stat.S_ISREG(reference[0]):
+        return "no reference digest"
+    return "ok" if current[5]==reference[5] else "digest changed / review"
 
 def files():
     fixed = [HOME/".local/bin/hodl", HOME/".bashrc", HOME/".profile", HOME/".zshrc",
@@ -104,6 +128,32 @@ def parse_sockets(output):
             if not peer.startswith(("127.", "[::1]:", "::1:")):
                 connected.add(f"{owner} {peer}")
     return sorted(listen), sorted(connected)
+
+def listener_level(listener):
+    try:
+        _, local, _ = listener.split(None, 2)
+        addr = local.rsplit(":", 1)[0].strip("[]").split("%",1)[0]
+        if ipaddress.ip_address(addr).is_loopback:
+            return "INFO"
+    except ValueError:
+        pass
+    return "WARN"
+
+def listener_events(current, previous, incidents, now):
+    added = sorted(set(current)-set(previous))
+    if not added:
+        return []
+    recent = set()
+    for stamp, level, kind, msg in reversed(incidents):
+        if kind != "LISTENERS" or level != "WARN":
+            continue
+        try:
+            if 0 <= now-datetime.fromisoformat(stamp).timestamp() < 3600:
+                recent.add(msg)
+        except ValueError:
+            continue
+    return [event("INFO", "LISTENER REPEAT", v) if v in recent
+            else event(listener_level(v), "LISTENERS", v) for v in added]
 
 def processes():
     out = set()
@@ -141,6 +191,7 @@ def collect_locked(once):
     incidents=snapshot.get("incidents",[e for e in events if e[1]=="WARN"])
     evicted=snapshot.get("evicted",0)
     pending=snapshot.get("pending",0)
+    urgent=snapshot.get("pending_critical",False)
     last_notice=0
     history=snapshot.get("status",{}).get("history",[])
     drop=detection.Drop(DEFENCE_ROOT/"drop.json")
@@ -165,14 +216,14 @@ def collect_locked(once):
         scan_epoch=scan.get("epoch",0)
         ref=external_json(REFERENCE)
         deviations=changed(ref.get("files",{}),current_files) if ref.get("files") else []
-        hodl=current_files.get(str(HOME/".local/bin/hodl"))
+        wallet_path=str(HOME/".local/bin/hodl")
         sensors={"Network":"ok" if net is not None else "unavailable",
                  "Audit journal":audit_status,"Audit rules":policy,
                  "DROP":reputation,
                  "Defence":defence["state"],
                  "ClamAV":scan.get("state","not scanned"),
                  "Reference":"present" if ref.get("files") else "missing",
-                 "Wallet hash":"ok" if hodl and len(hodl)==6 and stat.S_ISREG(hodl[0]) else "unavailable"}
+                 "Wallet hash":wallet_status(current_files.get(wallet_path),(ref.get("files") or {}).get(wallet_path))}
         if sensors["ClamAV"]=="scanning" and not 0<=time.time()-scan.get("started",0)<=330:
             sensors["ClamAV"]="scan interrupted / stale"
         if not 0<=time.time()-scan_epoch<=93600 and sensors["ClamAV"]!="scanning": sensors["ClamAV"]+=" / stale"
@@ -191,15 +242,24 @@ def collect_locked(once):
             omitted=sum(max(0,scan.get(k,0)-len(scan.get(v,[]))) for k,v in (("hit_count","hits"),("limit_count","limits"),("error_count","errors")))
             if omitted: fresh.append(event("WARN","SCAN LIMIT",f"{omitted} scan details omitted; see counts"))
         for k,v in sensors.items():
+            if k=="Defence" and v!="active":
+                msg=f"Defence: {v}"
+                recent=any(e[2]=="SENSOR" and e[3]==msg and e[0]>=datetime.fromtimestamp(time.time()-3600).astimezone().isoformat(timespec="seconds") for e in incidents)
+                if old.get("sensors",{}).get(k)!=v or not recent:
+                    fresh.append(event("CRIT","SENSOR",msg))
+                continue
             if old.get("sensors",{}).get(k)!=v:
-                good=v in ("ok","present","journal readable","verified","active","no signatures matched") or (k=="DROP" and "stale" not in v and "unavailable" not in v)
+                good=v in ("ok","present","journal readable","verified","active","no signatures matched","not configured") or (k=="DROP" and "stale" not in v and "unavailable" not in v)
                 if v!="scanning": fresh.append(event("INFO" if good else "WARN","SENSOR",f"{k}: {v}"))
         if old:
             fresh += [event("WARN","INTEGRITY",f"Changed: {p}") for p in changed(old.get("files",{}),current_files)]
             if net is not None:
-                for idx,key,level in [(0,"listeners","WARN"),(1,"connections","INFO")]:
-                    previous=old.get(key)
-                    if previous is not None: fresh += [event(level,key.upper(),v) for v in sorted(set(net[idx])-set(previous))]
+                previous=old.get("listeners")
+                if previous is not None:
+                    fresh += listener_events(net[0],previous,incidents,time.time())
+                previous=old.get("connections")
+                if previous is not None:
+                    fresh += [event("INFO","CONNECTIONS",v) for v in sorted(set(net[1])-set(previous))]
             fresh += [event("WARN","PROCESS",v) for v in sorted(set(current_proc)-set(old.get("processes",[])))]
             fresh += [event("WARN","HEALTH",f"{k}: {v}") for k,v in status.items() if old.get("health",{}).get(k)!=v]
         else:
@@ -215,7 +275,7 @@ def collect_locked(once):
         history=(history+[len(fresh)])[-60:]
         events=(events+fresh)[-350:]
         incidents,evicted=retain(incidents,fresh,evicted)
-        count=sum(e[1] in ("WARN","CRIT") for e in fresh)
+        count=sum(e[1] in ("WARN","CRIT") and e[2]!="LISTENERS" for e in fresh)
         pending+=count
         live={"epoch":time.time(),"health":status,"files":len(current_files),
               "processes":current_proc,"listeners":net[0] if net is not None else None,
@@ -223,14 +283,23 @@ def collect_locked(once):
               "drop_matches":matches,"audit":audit_status,"scan":scan,"history":history,
               "sensors":sensors,"deviations":deviations,"evicted":evicted,"defence":defence,
               "reference_epoch":ref.get("epoch",0),"feed_health":external_json(DEFENCE_ROOT/"update.json"),"feed_stamps":{str(v):stamp for v,(stamp,nets) in drop.feeds.items()}}
-        snapshot={"baseline":old,"events":events,"incidents":incidents,"evicted":evicted,"pending":pending,"status":live}
-        save("snapshot.json",snapshot)
         critical=any(e[1]=="CRIT" for e in fresh)
+        urgent=urgent or critical
+        live["listener_repeats"]=snapshot.get("status",{}).get("listener_repeats",0)+sum(e[2]=="LISTENER REPEAT" for e in fresh)
+        transmissions=alerts.counters(snapshot.get("transmissions",{}),fresh)
+        transmission_enabled=os.environ.get("SENTRY_TRANSMISSIONS")=="1"
+        if transmission_enabled and detection.transmission_ready():
+            if snapshot.get("pending_critical"):
+                transmissions["BACKLOG"]+=1
+            pending,urgent=0,False
+        snapshot={"transmission_enabled":transmission_enabled,"transmissions":transmissions,"pending_critical":urgent,"baseline":old,"events":events,"incidents":incidents,"evicted":evicted,"pending":pending,"status":live}
+        save("snapshot.json",snapshot)
         if pending and not once and (critical or time.monotonic()-last_notice>=60):
-            notice=run("notify-send","-u","critical" if critical else "normal","-a","STINK.SENTRY",
+            notice=run("notify-send","-u","critical" if urgent else "normal","-a","STINK.SENTRY",
                        "Security observations",f"{pending} new warnings or detections. Open SENTRY to inspect.")
             last_notice=time.monotonic()
             if notice is not None:
+                urgent=snapshot["pending_critical"]=False
                 pending=0
                 snapshot["pending"]=0
                 save("snapshot.json",snapshot)
@@ -243,7 +312,7 @@ def degraded_sensor(name, value):
         return value != "active"
     if name == "DROP":
         return "stale" in value or "unavailable" in value
-    return value not in ("ok", "present", "journal readable", "verified", "no signatures matched", "scanning")
+    return value not in ("ok", "present", "journal readable", "verified", "no signatures matched", "scanning", "not configured")
 
 def screen(win, no_intro=False):
     try: curses.curs_set(0)
@@ -399,13 +468,18 @@ def screen(win, no_intro=False):
         put(top,3,"  ".join(f"[{i+1}] {v}" if i!=tab else f"<{i+1}:{v}>" for i,v in enumerate(tabs)),cyan|curses.A_BOLD)
         if tab in (0,1):
             lines=[(f"{t} {level:4} {kind:11} {msg}",red if level=="CRIT" else amber if level=="WARN" else green) for t,level,kind,msg in reversed(ev if tab==0 else snapshot.get("incidents",[]))]
-            if tab==1: lines.insert(0,(f"Retained {len(snapshot.get('incidents',[]))} | aged out {s.get('evicted',0)}",amber))
+            if tab==1: lines.insert(0,(f"Retained {len(snapshot.get('incidents',[]))} | aged out {s.get('evicted',0)} | listener repeats {s.get('listener_repeats',0)}",amber))
         elif tab==2:
             lines=[("Socket sampling unavailable",red)] if s.get("connections") is None else [("LISTEN  "+v,amber) for v in (s.get("listeners") or [])]+[("PEER    "+v,green) for v in (s.get("connections") or [])]
         elif tab==3:
             lines=[(v,amber) for v in s.get("processes",[])]
         else:
-            lines=[(f"{k}: {v}",green if v in ("ok","present","journal readable","verified","active","no signatures matched") else amber) for k,v in sensors.items()]
+            lines=[(f"{k}: {v}",green if v in ("ok","present","journal readable","verified","active","no signatures matched","not configured") else amber) for k,v in sensors.items()]
+            transport=load("transmission.json",{})
+            online=0<=time.time()-transport.get("pulse",0)<=35
+            lines.insert(0,("Transmission worker: "+("online" if online else "unverified / stale"), green if online else red))
+            if transport.get("last_audio_failure"):
+                lines.insert(1,("Last audio failure: "+str(transport["last_audio_failure"]),amber))
             lines += [(f"Last scan result: {datetime.fromtimestamp(scan['epoch']).isoformat(timespec='minutes') if scan.get('epoch') else 'never'}",green),
                       (f"Scanned {scan.get('scanned','?')} | limits {scan.get('limit_count','?')} | errors {scan.get('error_count','?')}",amber),
                       (f"Reference deviations: {len(s.get('deviations',[]))}",amber)]
@@ -427,10 +501,12 @@ def screen(win, no_intro=False):
         if not lines: lines=[("No observations in this view.",curses.A_DIM)]
         offset=min(offset,max(0,len(lines)-1))
         for i,(line,col) in enumerate(lines[offset:offset+max(0,h-top-5)]): put(top+2+i,3,line[:max(0,w-6)],col)
-        put(h-2,2,"1-5: VIEW   UP/DOWN: SCROLL   Q: CLOSE (WATCHDOG CONTINUES)",curses.A_DIM)
+        put(h-2,2,"1-5: VIEW   UP/DOWN: SCROLL   T: TEST "+alerts.LEVELS[tab].upper()+"   Q: CLOSE",curses.A_DIM)
         win.refresh()
         k=win.getch()
         if k in (ord("q"),ord("Q"),27): return
+        if k in (ord("t"),ord("T")):
+            save("transmission-test.json",{"level":alerts.LEVELS[tab],"at":time.time()})
         if ord("1")<=k<=ord("5"): tab=k-ord("1"); offset=0
         elif k==curses.KEY_DOWN: offset+=1
         elif k==curses.KEY_UP: offset=max(0,offset-1)

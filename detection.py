@@ -178,16 +178,39 @@ def scan():
         write("scan.json",{**previous,"attempt":time.time(),"state":"scan failed / timed out"})
         raise SystemExit(1)
 
+def transmission_ready(now=None):
+    now=time.time() if now is None else now
+    state=read("transmission.json",{})
+    try:
+        return 0<=now-state.get("pulse",0)<=35 and state.get("delivery")!="display unconfirmed"
+    except (AttributeError,TypeError):
+        return False
+
 def heartbeat():
     snapshot=read("snapshot.json",{})
+    now=time.time()
     last=snapshot.get("status",{}).get("epoch",0)
-    degraded=not 0<=time.time()-last<=45
     old=read("heartbeat.json",{})
-    if degraded and not old.get("notified"):
-        p=subprocess.run(["notify-send","-u","critical","-a","STINK.SENTRY","WATCHDOG SIGNAL LOST","Collector heartbeat is missing or stale."],timeout=5)
-        write("heartbeat.json",{"notified":p.returncode==0,"epoch":time.time()})
-    elif not degraded and old.get("notified"):
-        write("heartbeat.json",{"notified":False,"epoch":time.time()})
+    checks=(
+        ("notified",not 0<=now-last<=45,"WATCHDOG SIGNAL LOST","Collector heartbeat is missing or stale."),
+        ("transport_notified",snapshot.get("transmission_enabled",False) and not transmission_ready(now),
+         "ALERT TRANSPORT OFFLINE","Independent alert worker is missing or stale. Open SENTRY for review.")
+    )
+    changed=False
+    for key,degraded,title,message in checks:
+        if degraded and not old.get(key):
+            try:
+                p=subprocess.run(["notify-send","-u","critical","-a","STINK.SENTRY",title,message],timeout=5)
+                old[key]=p.returncode==0
+            except (OSError,subprocess.SubprocessError):
+                old[key]=False
+            changed=True
+        elif not degraded and old.get(key):
+            old[key]=False
+            changed=True
+    if changed:
+        old["epoch"]=now
+        write("heartbeat.json",old)
 
 if __name__=="__main__":
     import sys

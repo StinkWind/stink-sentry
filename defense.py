@@ -166,7 +166,10 @@ def fetch(directory=CACHE):
     errors=[]; raw_feeds={}
     for v in (4,6):
         try:
-            with urllib.request.urlopen(f"https://www.spamhaus.org/drop/drop_v{v}.json",timeout=20) as r:
+            # A stale CDN response can survive ordinary cache revalidation.
+            url=f"https://www.spamhaus.org/drop/drop_v{v}.json?sentry_refresh={time.time_ns()}"
+            request=urllib.request.Request(url,headers={"Cache-Control":"no-cache","Pragma":"no-cache"})
+            with urllib.request.urlopen(request,timeout=20) as r:
                 if not r.url.startswith("https://www.spamhaus.org/"): raise ValueError("redirect")
                 raw=r.read(2_000_001)
             if len(raw)>2_000_000: raise ValueError("feed too large")

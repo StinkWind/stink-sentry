@@ -49,6 +49,18 @@ class Phase21(unittest.TestCase):
             detection.write("snapshot.json",{"status":{"epoch":time.time()}})
             detection.heartbeat()
             self.assertFalse(detection.read("heartbeat.json",{})["notified"])
+    def test_alert_transport_heartbeat(self):
+        with patch.object(detection.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as notify:
+            detection.write("snapshot.json",{"status":{"epoch":time.time()},"transmission_enabled":True})
+            detection.heartbeat(); detection.heartbeat()
+            self.assertEqual(notify.call_count,1)
+            self.assertIn("ALERT TRANSPORT OFFLINE",notify.call_args.args[0])
+            detection.write("transmission.json",{"pulse":time.time()})
+            detection.heartbeat()
+            self.assertFalse(detection.read("heartbeat.json",{})["transport_notified"])
+            detection.write("transmission.json",{"pulse":time.time(),"delivery":"display unconfirmed"})
+            detection.heartbeat()
+            self.assertEqual(notify.call_count,2)
     def test_reputation_expiry(self):
         def feed(stamp):
             detection.write("drop.json",{"4":{"nets":["8.8.8.0/24"],"metadata":{"timestamp":stamp}}})

@@ -1,0 +1,18 @@
+[Unit]
+Description=STINK.SENTRY independent transmission panel
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/qs -n -p /usr/local/lib/stink-sentry/transmission.qml
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+Environment=SENTRY_VOLUME=0.65
+EnvironmentFile=-%h/.config/stink-sentry/volume.conf
+EnvironmentFile=-%h/.config/stink-sentry/audio.conf
+
+[Install]
+WantedBy=graphical-session.target

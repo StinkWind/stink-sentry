@@ -7,3 +7,17 @@ __pycache__/
 backup*/
 .*-stage/
 *.pre-*
+
+# Local security evidence and machine-specific settings
+*AUDIT*.md
+*REPORT*.md
+integrity-review*.tsv
+wallet-proposal*
+*.zip
+*.bak
+*.backup
+*.conf.local
+audio.conf
+volume.conf
+desktop-commander.sh
+release-*/
